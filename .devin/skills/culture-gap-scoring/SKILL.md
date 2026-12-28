@@ -1,0 +1,143 @@
+---
+name: culture-gap-scoring
+description: Implement or change BloxRadar scoring math — Micro-Breakout Velocity, Visit Efficiency, Clone Saturation (keyword_clones_14d), and the Untapped Meme Gap Score V_ext * (1 / (1 + log10(1 + S_rbx))) — as pure, versioned, unit-tested functions.
+argument-hint: "[metric name]"
+allowed-tools:
+  - read
+  - grep
+  - glob
+  - edit
+---
+
+# Culture Gap Scoring
+
+Use this skill whenever you create, modify, or consume any score/metric in `workers/ingest/src/scoring/` (or any SQL/view that re-computes these metrics).
+
+## Procedure
+
+1. **Read the contract below and the current implementation** (`workers/ingest/src/scoring/*.ts` and their `*.test.ts`). The formulas in this file are the source of truth; code must match them exactly.
+2. **Implement every metric as a pure function** with explicit typed inputs and a `number | null` output (`null` = "not computable", never silently `0`). No I/O, no `Date.now()` inside — pass timestamps in.
+3. **Keep all tunable constants in one module** (`src/scoring/constants.ts`) exported as a frozen object together with `SCORE_VERSION`.
+4. **Write the edge-case tests first** (see *Specifications → Required tests*), then implement until green.
+5. **If you change any formula or constant:** bump `SCORE_VERSION`, update this skill file in the same change, and persist `score_version` alongside every stored score so historical rows stay interpretable.
+6. **Verify:** `npm test -w workers/ingest` and `npx tsc --noEmit -p workers/ingest` both pass.
+
+## Specifications
+
+`SCORE_VERSION = "v1"`. All inputs may be `null`/`undefined` when the upstream API omitted them. Any `NaN`, `Infinity`, or negative count input is treated as invalid → output `null` (never throw inside scoring; the caller logs).
+
+### 0. Title normalization & tokens — `normalizeTitle(title) → string`, `titleTokens(title) → string[]`
+
+- `normalizeTitle`: Unicode NFKC → lowercase → remove bracketed tags (`[...]`, `(...)`, `【...】`) → remove emoji/pictographs and punctuation (replace with space) → collapse whitespace → trim.
+- `titleTokens`: split `normalizeTitle` on spaces, drop tokens with length < 2 and tokens in `STOPWORDS` (`the, a, an, of, and, or, in, on, for, to, new, update, upd, beta, alpha, free`), deduplicate preserving order.
+- Empty/whitespace/emoji-only title → `normalizeTitle = ""`, `titleTokens = []`.
+
+### 1. Micro-Breakout Velocity — `microBreakoutVelocity(prev, curr) → number | null`
+
+Inputs: two snapshots `{ visits: number|null, capturedAt: Date }` of the same universe.
+
+```
+Δt_h      = (curr.capturedAt − prev.capturedAt) in hours
+Δvisits   = max(0, curr.visits − prev.visits)              // counter corrections clamp to 0
+rate      = Δvisits / Δt_h                                  // visits per hour
+MBV       = (rate * 24) / max(prev.visits, VISIT_FLOOR)     // relative daily growth, floored
+```
+
+- `VISIT_FLOOR = 1000` (prevents tiny games from producing huge ratios).
+- `null` when: either `visits` is null/invalid, `Δt_h < MIN_WINDOW_H` (`MIN_WINDOW_H = 6`), or `Δt_h ≤ 0`.
+- `0 visits` in both snapshots → `MBV = 0` (valid, computable).
+
+### 2. Visit Efficiency — `visitEfficiency({ visits, favoritedCount, upVotes, downVotes }) → number | null`
+
+```
+approval  = (up + VOTE_PRIOR) / (up + down + 2 * VOTE_PRIOR)   // Bayesian-smoothed, ∈ (0,1)
+favPer1k  = favoritedCount / visits * 1000
+VE        = approval * favPer1k
+```
+
+- `VOTE_PRIOR = 10`. Null `upVotes`/`downVotes` are treated as `0` (so missing votes → `approval = 0.5`).
+- `visits` null, `0`, or invalid → `VE = null` (divide-by-zero guard; a 0-visit game has no efficiency, not zero efficiency).
+- `favoritedCount` null → `VE = null`.
+
+### 3. Clone Saturation — `keyword_clones_14d` (`S_rbx`)
+
+For a keyword `k` with tokens `T_k = titleTokens(k)`:
+
+```
+S_rbx(k) = count of DISTINCT universe_id where
+           game.created_at ≥ as_of − 14 days
+       AND game.created_at ≤ as_of
+       AND ( similarity(game.name_norm, normalizeTitle(k)) ≥ CLONE_SIM_THRESHOLD
+             OR T_k ⊆ titleTokens(game.name) )
+```
+
+- `CLONE_SIM_THRESHOLD = 0.40` (pg_trgm `similarity`). The SQL implementation must use the same threshold and window.
+- `T_k = []` (empty keyword tokens) → `S_rbx = null` (keyword cannot be matched; it must not be reported as "untapped").
+- Games whose `titleTokens` is `[]` never match via the token rule (they may still match via similarity only if `name_norm ≠ ""`).
+- `S_rbx` is an integer ≥ 0; the TS helper `countKeywordClones(keyword, games, asOf)` must reproduce the SQL result for the same fixture.
+
+### 4. External Velocity — `externalVelocity({ trendsRecent7d, trendsPrior7d, kymScore }) → number | null` (`V_ext`, range [0, 100])
+
+```
+T_mean_recent = mean(trendsRecent7d)            // Google Trends interest, each value 0..100
+T_mean_prior  = mean(trendsPrior7d)
+momentum      = clamp(T_mean_recent / max(T_mean_prior, 1), 0, 3) / 3    // ∈ [0,1]
+T             = T_mean_recent * momentum                                 // ∈ [0,100]
+V_ext         = clamp(W_TRENDS * T + W_KYM * K, 0, 100)
+```
+
+- `W_TRENDS = 0.7`, `W_KYM = 0.3`; `K = kymScore` ∈ [0, 100] (defined by the KYM ingestion job; clamp if outside).
+- If only one source is available, `V_ext` = that source's value (`T` or `K`) alone (weights renormalize to 1).
+- Both sources missing → `null`. Empty arrays count as missing.
+
+### 5. Untapped Meme Gap Score — `gapScore(V_ext, S_rbx) → number | null`
+
+```
+Gap = V_ext * (1 / (1 + log10(1 + S_rbx)))
+```
+
+- `V_ext` null or `S_rbx` null → `null`. `S_rbx < 0`, `NaN`, non-finite → `null`.
+- `S_rbx = 0` → `Gap = V_ext` (fully untapped). The log term is always ≥ 0, so no divide-by-zero is possible for valid input.
+
+Reference values (tests must assert within `1e-9`):
+
+| V_ext | S_rbx | Gap |
+|---|---|---|
+| 80 | 0 | 80 |
+| 80 | 9 | 40 |
+| 80 | 99 | 26.666666666666668 |
+| 80 | 999 | 20 |
+| 0 | 50 | 0 |
+| null | 5 | null |
+| 50 | null | null |
+| 50 | -1 | null |
+
+### Required tests (every case must exist in `*.test.ts`)
+
+- `normalizeTitle` / `titleTokens`: emoji-only title, bracket tags (`"[UPDATE] Skibidi Tower (NEW!)"` → tokens `["skibidi","tower"]`), stopword-only title → `[]`, empty string, full-width characters (NFKC).
+- MBV: 0 visits both snapshots → 0; null visits → null; negative Δvisits → 0; Δt below 6 h → null; Δt = 0 → null; tiny game uses `VISIT_FLOOR`.
+- VE: 0 visits → null; null votes → approval 0.5; null favorites → null; large-number sanity.
+- Clone saturation: empty keyword tokens → null; game created 15 days ago excluded; game created exactly 14 days ago included; duplicate universe counted once; game with empty title tokens.
+- V_ext: only trends, only KYM, both missing → null, prior mean 0 (uses floor of 1), clamping above 100.
+- Gap: every row of the reference table above, plus `NaN` and `Infinity` inputs → null.
+
+## Advice
+
+- Rank opportunities by `Gap`, but always display the inputs (`V_ext`, `S_rbx`, MBV, VE) next to it so users can sanity-check the score.
+- Prefer computing `S_rbx` in SQL (pg_trgm index) and the rest in TypeScript; keep a cross-check test that the TS helper matches the SQL definition on a fixture.
+- Use `Math.log10` and avoid manual float tricks; compare floats in tests with `toBeCloseTo(x, 9)`.
+- Keep scores explainable: a stored score row should include `score_version`, all inputs, and `computed_at`.
+
+## Forbidden Actions
+
+- Changing any formula, constant, threshold, or window without bumping `SCORE_VERSION` and updating this file.
+- Returning `0` where the contract says `null` (missing data must never look like a real low/high score).
+- Performing I/O, reading the clock, or using randomness inside scoring functions.
+- Shipping a scoring function without the required edge-case tests.
+- Presenting scores to users as predictions with guaranteed outcomes; they are heuristics.
+
+## Required from User
+
+- Approval of any change to weights (`W_TRENDS`, `W_KYM`), `VISIT_FLOOR`, `VOTE_PRIOR`, `CLONE_SIM_THRESHOLD`, or the 14-day window.
+- Definition/approval of the KYM `kymScore` (0–100) derivation when the KYM job is built.
+- Any business thresholds (e.g. "Gap ≥ 60 = hot opportunity") used for alerts or UI badges.

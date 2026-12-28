@@ -1,0 +1,17 @@
+{
+  "name": "bloxradar",
+  "private": true,
+  "version": "0.0.0",
+  "workspaces": [
+    "apps/web",
+    "workers/ingest"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm run build -w apps/web",
+    "typecheck": "npm run typecheck -w apps/web && npm run typecheck -w workers/ingest",
+    "dev:web": "npm run dev -w apps/web"
+  }
+}

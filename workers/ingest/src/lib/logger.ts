@@ -5,22 +5,49 @@ export interface LogFields {
   [key: string]: unknown;
 }
 
-function write(level: LogLevel, fields: LogFields): void {
-  const line = JSON.stringify({
-    ts: new Date().toISOString(),
-    level,
-    ...fields,
-  });
+export interface LoggerBaseFields {
+  run_id?: string;
+  job?: string;
+  dry_run?: boolean;
+  [key: string]: unknown;
+}
+
+export type LogSink = (level: LogLevel, line: string) => void;
+
+const defaultSink: LogSink = (level, line) => {
   if (level === "warn" || level === "error") {
     process.stderr.write(line + "\n");
   } else {
     process.stdout.write(line + "\n");
   }
+};
+
+export interface Logger {
+  debug: (fields: LogFields) => void;
+  info: (fields: LogFields) => void;
+  warn: (fields: LogFields) => void;
+  error: (fields: LogFields) => void;
 }
 
-export const logger = {
-  debug: (fields: LogFields) => write("debug", fields),
-  info: (fields: LogFields) => write("info", fields),
-  warn: (fields: LogFields) => write("warn", fields),
-  error: (fields: LogFields) => write("error", fields),
-};
+export function createLogger(
+  base: LoggerBaseFields = {},
+  sink: LogSink = defaultSink,
+): Logger {
+  const write = (level: LogLevel, fields: LogFields): void => {
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      level,
+      ...base,
+      ...fields,
+    });
+    sink(level, line);
+  };
+  return {
+    debug: (fields) => write("debug", fields),
+    info: (fields) => write("info", fields),
+    warn: (fields) => write("warn", fields),
+    error: (fields) => write("error", fields),
+  };
+}
+
+export const logger: Logger = createLogger();

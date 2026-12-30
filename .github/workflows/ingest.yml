@@ -1,0 +1,98 @@
+# BloxRadar ingest worker — scheduled jobs.
+#
+# Schedule:
+#   - poll:    every 2 hours (0 */2 * * *), followed by a score refresh in the same run
+#   - discover: daily 03:15 UTC
+#   - passes:  daily 03:45 UTC (after discover), followed by a score refresh
+#
+# Required GitHub secrets (never echoed):
+#   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+# Optional non-secret tunables via repository variables (vars.*):
+#   INGEST_BATCH_SIZE, INGEST_TIMEOUT_MS, DISCOVER_KEYWORDS,
+#   DISCOVER_SEED_PLACE_IDS, DISCOVER_MAX_PAGES, SNAPSHOT_BUCKET_MINUTES,
+#   RISING_MIN_CCU, RISING_MIN_MBV, RISING_MIN_CCU_GROWTH
+name: ingest
+
+on:
+  schedule:
+    - cron: "0 */2 * * *"   # poll + score
+    - cron: "15 3 * * *"    # discover
+    - cron: "45 3 * * *"    # passes + score
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "Job to run"
+        required: true
+        type: choice
+        options: [discover, poll, passes, score]
+      dry_run:
+        description: "Dry run (no writes)"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: ingest
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      - name: resolve job
+        id: job
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT_JOB: ${{ github.event.inputs.job }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "name=$INPUT_JOB" >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = "0 */2 * * *" ]; then
+            echo "name=poll" >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = "15 3 * * *" ]; then
+            echo "name=discover" >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = "45 3 * * *" ]; then
+            echo "name=passes" >> "$GITHUB_OUTPUT"
+          else
+            echo "unexpected trigger" >&2; exit 1
+          fi
+
+      - name: run ingest job
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          INGEST_BATCH_SIZE: ${{ vars.INGEST_BATCH_SIZE || '50' }}
+          INGEST_TIMEOUT_MS: ${{ vars.INGEST_TIMEOUT_MS || '10000' }}
+          DISCOVER_KEYWORDS: ${{ vars.DISCOVER_KEYWORDS }}
+          DISCOVER_SEED_PLACE_IDS: ${{ vars.DISCOVER_SEED_PLACE_IDS }}
+          DISCOVER_MAX_PAGES: ${{ vars.DISCOVER_MAX_PAGES || '1' }}
+          SNAPSHOT_BUCKET_MINUTES: ${{ vars.SNAPSHOT_BUCKET_MINUTES || '60' }}
+          RISING_MIN_CCU: ${{ vars.RISING_MIN_CCU || '50' }}
+          RISING_MIN_MBV: ${{ vars.RISING_MIN_MBV || '0.05' }}
+          RISING_MIN_CCU_GROWTH: ${{ vars.RISING_MIN_CCU_GROWTH || '0.5' }}
+          DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
+        run: |
+          npm run ingest -w workers/ingest -- --job=${{ steps.job.outputs.name }} $DRY_RUN_FLAG
+
+      - name: refresh scores (after poll and passes)
+        if: steps.job.outputs.name == 'poll' || steps.job.outputs.name == 'passes'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
+        run: |
+          npm run ingest -w workers/ingest -- --job=score $DRY_RUN_FLAG

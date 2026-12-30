@@ -30,9 +30,11 @@ Use this skill whenever you write or change code in `workers/ingest/` that perfo
 | Purpose | Endpoint |
 |---|---|
 | placeId → universeId | `https://apis.roblox.com/universes/v1/places/{placeId}/universe` |
-| Game metadata & metrics (batched) | `https://games.roblox.com/v1/games?universeIds={ids}` (comma-separated) |
-| Game passes for a universe | `https://apis.roblox.com/game-passes/v1/universes/{universeId}/game-passes?passView=Full&pageSize=100` |
+| Game metadata & metrics (batched) | `https://games.roblox.com/v1/games?universeIds={ids}` (comma-separated; max 50 IDs verified — 100 IDs → HTTP 400 code 9) |
+| Game up/down votes (batched) | `https://games.roblox.com/v1/games/votes?universeIds={ids}` (approved by user 2026-12-28; same 50-ID batching) |
+| Game passes for a universe | `https://apis.roblox.com/game-passes/v1/universes/{universeId}/game-passes?passView=Full&pageSize=100` (paginate via `pageToken` / `nextPageToken`) |
 | Single game pass product info | `https://apis.roblox.com/game-passes/v1/game-passes/{gamePassId}/product-info` |
+| Omni-search keyword discovery | `https://apis.roblox.com/search-api/omni-search?searchQuery={q}&sessionId={uuid}&pageType=all` (approved by user 2026-12-28; paginate via `pageToken`, one `sessionId` per run) |
 
 - Response field names and the pagination cursor field for the game-passes list must be verified against a live response (logged under `--dry-run`) before writing the transform; do not guess field names. Validate every response with a runtime schema check (e.g. a hand-written type guard or zod if adopted) and log + skip malformed items rather than crashing the batch.
 - Call `product-info` only when the `passView=Full` list lacks the data needed (e.g. price), and cache results per run.

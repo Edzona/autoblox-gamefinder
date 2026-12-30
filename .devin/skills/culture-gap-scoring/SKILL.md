@@ -121,6 +121,61 @@ Reference values (tests must assert within `1e-9`):
 - V_ext: only trends, only KYM, both missing → null, prior mean 0 (uses floor of 1), clamping above 100.
 - Gap: every row of the reference table above, plus `NaN` and `Infinity` inputs → null.
 
+### 6. CCU Growth 48h — `ccuGrowth48h(base, curr) → number | null`
+
+```
+ccu_growth_48h = (curr.playing − base.playing) / max(base.playing, CCU_FLOOR)
+```
+
+- `base` = latest snapshot with `captured_at ∈ [curr.captured_at − 72h, curr.captured_at − 48h]`; `CCU_BASELINE_H = 48`, `CCU_BASELINE_MAX_H = 72`.
+- `CCU_FLOOR = 10`. Negative growth is allowed (it is a real signal, clamped only inside `opportunityScore`).
+- `null` when: no base snapshot in the window, or either `playing` is null/invalid.
+
+### 7. Per-game Clone Saturation — `keyword_clones_14d` per game
+
+For a game `g` whose own title is the keyword (`T_g = titleTokens(g.name)`):
+
+```
+S_rbx(g) = count of DISTINCT other.universe_id where
+           other.universe_id ≠ g.universe_id
+       AND other.roblox_created_at ∈ [as_of − 14 days, as_of]
+       AND ( similarity(other.name_norm, g.name_norm) ≥ 0.40  (other.name_norm ≠ '')
+             OR T_g ⊆ other.name_tokens (other.name_tokens ≠ []) )
+```
+
+- `cardinality(g.name_tokens) = 0` → `null` (unmatchable title is not "untapped").
+- Implemented in SQL inside `public.refresh_game_scores()`; the TS `countKeywordClones` helper covers the keyword form of the same rule (§3) — the per-game form substitutes the game's own tokens/norm for the keyword's.
+
+### 8. Micro-Breakout detector — `isMicroBreakout({ccuNow, mbv, ccuGrowth48h}, thresholds)`
+
+```
+rising = ccuNow ≥ minCcu AND (mbv ≥ minMbv OR ccuGrowth48h ≥ minCcuGrowth)
+```
+
+- Provisional defaults (user-tunable via env, no SCORE_VERSION bump needed to tune): `RISING_MIN_CCU=50`, `RISING_MIN_MBV=0.05`, `RISING_MIN_CCU_GROWTH=0.5`.
+- Returns `{ rising, reasons }` listing the conditions satisfied; a `null` input simply cannot satisfy its condition.
+
+### 9. Opportunity Score v1 — `opportunityScore({ccuGrowth48h, mbv, visitEfficiency, keywordClones14d}) → number | null` (approved by user 2026-12-28)
+
+```
+opp = 100 * ( 0.4 * min(max(ccu_growth_48h, 0), 3) / 3
+            + 0.3 * min(mbv / 0.5, 1)
+            + 0.3 * min(visit_efficiency / 50, 1) )
+      * ( 1 / (1 + log10(1 + keyword_clones_14d)) )
+```
+
+- Any input `null`/invalid (or `keyword_clones_14d < 0`) → `null`.
+- `mbv` and `visit_efficiency` are ≥ 0 by construction, so only `min()` caps are needed for them.
+- Weights `{growth 0.4, mbv 0.3, ve 0.3}` and caps `{growth 3, mbv 0.5, ve 50}` live in `constants.ts` (`OPP_WEIGHT_*`, `OPP_CAP_*`); the SQL in `refresh_game_scores()` must mirror this formula exactly.
+
+### Additional required tests (§6–§9)
+
+- `ccuGrowth48h`: CCU_FLOOR use, missing base → null, negative growth, gap outside [48h,72h] → null.
+- `isMicroBreakout`: all boundary values, rising via growth-only and mbv-only, null inputs → not rising.
+- `opportunityScore`: null propagation per input, cap saturation (=100 at all-caps, 0 clones), saturation penalty, one hand-computed value.
+- `extractBigrams`: empty, single token, dedupe. `trigramSimilarity`: identical → 1, disjoint → 0, `similarity('word','two words') = 0.36363637` (pg_trgm reference value).
+- `countKeywordClones`: keyword `"+1"` → tokens `[]` → `null`.
+
 ## Advice
 
 - Rank opportunities by `Gap`, but always display the inputs (`V_ext`, `S_rbx`, MBV, VE) next to it so users can sanity-check the score.

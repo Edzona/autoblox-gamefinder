@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
+    "ingest": "tsx src/roblox/cli.ts",
     "test": "vitest run --passWithNoTests"
   },
   "devDependencies": {
@@ -15,5 +16,8 @@
     "tsx": "^4.20.0",
     "typescript": "~5.8.3",
     "vitest": "^3.2.1"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "2.120.1"
   }
 }

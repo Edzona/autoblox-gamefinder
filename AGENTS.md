@@ -8,6 +8,7 @@ npm workspaces monorepo (Node 24). Contracts live in `docs/ARCHITECTURE.md` and 
 - `npm run build` — apps/web `tsc -b && vite build`; expect `apps/web/dist/sw.js` and `manifest.webmanifest`
 - `npm test -w workers/ingest` — vitest
 - `npm run dev -w workers/ingest -- --dry-run` — worker smoke test (JSON log lines)
+- `npm run ingest -w workers/ingest -- --job=poll --dry-run --fixture=test/fixtures/poll.json` — offline fixture replay of the poll job (batched request logs + `items_would_write` summary)
 
 ## Skills to apply
 - DB/migrations: `/supabase-schema-guard`

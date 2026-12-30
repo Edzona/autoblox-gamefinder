@@ -29,6 +29,7 @@ export interface JobResult {
   itemsFetched: number;
   itemsWritten: number;
   errors: number;
+  warnings?: number;
 }
 
 export function toGameRows(

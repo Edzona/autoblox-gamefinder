@@ -18,6 +18,7 @@ const res = (status: number, body: unknown = {}, headers: Record<string, string>
     ok: status >= 200 && status < 300,
     headers: { get: (n: string) => headers[n.toLowerCase()] ?? null },
     json: async () => body,
+    text: async () => (typeof body === "string" ? body : JSON.stringify(body)),
   });
 
 describe("chunk", () => {
@@ -185,5 +186,67 @@ describe("HttpClient", () => {
     const c = new HttpClient(deps(fetch));
     const r = await c.getJson("https://x.test/a", strictGuard);
     expect(r.ok).toBe(false);
+  });
+
+  it("getText returns raw text", async () => {
+    const fetch: FetchLike = () => res(200, "<rss>hi</rss>");
+    const c = new HttpClient(deps(fetch));
+    const r = await c.getText("https://x.test/feed.rss");
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.data).toBe("<rss>hi</rss>");
+  });
+
+  it("postJson sends method, body and merged headers", async () => {
+    let seen: { method?: string; key?: string; body?: string; ua?: string } = {};
+    const fetch: FetchLike = (_input, init) => {
+      seen = {
+        method: init?.method,
+        key: init?.headers?.["x-goog-api-key"],
+        body: init?.body,
+        ua: init?.headers?.["User-Agent"],
+      };
+      return res(200, { ok: true });
+    };
+    const c = new HttpClient(deps(fetch));
+    const r = await c.postJson(
+      "https://x.test/api",
+      { a: 1 },
+      (v): v is { ok: true } => typeof v === "object" && v !== null,
+      { headers: { "x-goog-api-key": "k" } },
+    );
+    expect(r.ok).toBe(true);
+    expect(seen.method).toBe("POST");
+    expect(seen.key).toBe("k");
+    expect(seen.body).toBe('{"a":1}');
+    expect(seen.ua).toBe("test/1.0");
+  });
+
+  it("per-host min interval override spaces requests to that host", async () => {
+    let clock = 10_000;
+    const sleeps: number[] = [];
+    const fetch: FetchLike = () => res(200, { ok: true });
+    const c = new HttpClient({
+      fetch,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+      },
+      random: () => 0.5,
+      now: () => clock,
+      logger: silentLogger,
+      timeoutMs: 10_000,
+      userAgent: "test/1.0",
+      minIntervalMs: 250,
+      hostMinIntervalMs: { "knowyourmeme.com": 2000 },
+    });
+    const guard = (v: unknown): v is object => typeof v === "object" && v !== null;
+    await c.getJson("https://knowyourmeme.com/robots.txt", guard);
+    await c.getJson("https://knowyourmeme.com/memes.rss", guard);
+    // second request waited the full 2000ms for the KYM host
+    expect(sleeps).toEqual([2000]);
+    // a different host uses the default 250ms interval
+    await c.getJson("https://x.test/a", guard);
+    await c.getJson("https://x.test/b", guard);
+    expect(sleeps).toEqual([2000, 250]);
   });
 });

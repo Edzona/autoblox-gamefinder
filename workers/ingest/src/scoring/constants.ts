@@ -34,6 +34,25 @@ export const SCORING = Object.freeze({
   OPP_CAP_GROWTH: 3,
   OPP_CAP_MBV: 0.5,
   OPP_CAP_VE: 50,
+  // Trend velocity (§10, "tv1") — gap-radar external velocity.
+  TREND_SCORE_VERSION: "tv1",
+  KYM_DECAY_DAYS: 7,
+  RISE_PCT_CAP: 5000,
+  TREND_REGIONS: Object.freeze(["US", "ID", "BR", "JP"]),
+  REGION_BREADTH_BASE: 0.75,
+  REGION_BREADTH_WEIGHT: 0.25,
+  TREND_MATCH_SIM_THRESHOLD: 0.3,
+  GAP_MATCH_WINDOW_DAYS: 14,
+  TREND_NOISE_TOKENS: Object.freeze([
+    "meme",
+    "memes",
+    "trend",
+    "trending",
+    "tiktok",
+    "explained",
+    "meaning",
+    "roblox",
+  ]),
 });
 
 export const SCORE_VERSION = SCORING.SCORE_VERSION;

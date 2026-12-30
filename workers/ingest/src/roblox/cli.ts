@@ -12,6 +12,9 @@ import {
 import { runDiscover, type JobContext, type JobResult } from "./discover.js";
 import { runPoll } from "./pollSnapshots.js";
 import { runEnrichPasses } from "./enrichPasses.js";
+import { runTrends } from "../trends/job.js";
+import { runIpRisk } from "../enrichment/ipRiskJob.js";
+import { runMatch } from "../trends/matchJob.js";
 
 const USAGE = `Usage: ingest --job=<${JOBS.join("|")}> [options]
 
@@ -71,6 +74,8 @@ function createFixtureFetch(fixturePath: string, logger: Logger): FetchLike {
         ok: false,
         headers: { get: () => null },
         json: async () => ({ errors: [{ code: 0, message: "fixture miss" }] }),
+        text: async () =>
+          JSON.stringify({ errors: [{ code: 0, message: "fixture miss" }] }),
       };
     }
     const status = hit.status ?? 200;
@@ -79,7 +84,9 @@ function createFixtureFetch(fixturePath: string, logger: Logger): FetchLike {
       status,
       ok: status >= 200 && status < 300,
       headers: { get: () => null },
-      json: async () => body,
+      json: async () => (typeof body === "string" ? JSON.parse(body) : body),
+      text: async () =>
+        typeof body === "string" ? body : JSON.stringify(body),
     };
   };
 }
@@ -138,6 +145,7 @@ export async function runCli(
       ok: res.ok,
       headers: res.headers,
       json: () => res.json(),
+      text: () => res.text(),
     };
   });
   const fetchImpl = args.fixture
@@ -152,6 +160,7 @@ export async function runCli(
     logger,
     timeoutMs: config.ingestTimeoutMs,
     userAgent: `BloxRadar-Ingest/${packageVersion()} (+${config.ingestContactUrl})`,
+    hostMinIntervalMs: { "knowyourmeme.com": 2000 },
   });
 
   let persister: Persister;
@@ -195,6 +204,15 @@ export async function runCli(
         };
         break;
       }
+      case "trends":
+        result = await runTrends(ctx);
+        break;
+      case "ip-risk":
+        result = await runIpRisk(ctx);
+        break;
+      case "match":
+        result = await runMatch(ctx);
+        break;
     }
   } catch (e) {
     logger.error({
@@ -213,6 +231,7 @@ export async function runCli(
       ? { items_would_write: result.itemsWritten }
       : { items_written: result.itemsWritten }),
     errors: result.errors,
+    warnings: result.warnings ?? 0,
     dry_run: args.dryRun,
   });
 

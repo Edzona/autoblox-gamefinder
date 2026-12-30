@@ -68,10 +68,7 @@ describe("extractBigrams", () => {
     // titleTokens already dedupes tokens, so a repeated pair cannot occur;
     // verify dedupe still holds for direct calls
     expect(extractBigrams("a b a b")).toEqual([]);
-    expect(extractBigrams("Tower Defense Tower")).toEqual([
-      "tower defense",
-      "defense tower",
-    ]);
+    expect(extractBigrams("Tower Defense Tower")).toEqual(["tower defense"]);
   });
 });
 

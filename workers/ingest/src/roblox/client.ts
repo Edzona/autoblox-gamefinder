@@ -51,12 +51,18 @@ export function parseRetryAfter(
 
 export type FetchLike = (
   input: string,
-  init?: { headers?: Record<string, string>; signal?: AbortSignal },
+  init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+  },
 ) => Promise<{
   status: number;
   ok: boolean;
   headers: { get(name: string): string | null };
   json(): Promise<unknown>;
+  text(): Promise<string>;
 }>;
 
 export interface HttpClientDeps {
@@ -68,6 +74,9 @@ export interface HttpClientDeps {
   timeoutMs: number;
   userAgent: string;
   minIntervalMs?: number;
+  // Per-host overrides of minIntervalMs (keyed on URL host, e.g.
+  // "knowyourmeme.com": 2000).
+  hostMinIntervalMs?: Record<string, number>;
   maxConcurrencyPerHost?: number;
   maxRetries?: number;
   baseDelayMs?: number;
@@ -82,6 +91,10 @@ export interface ClientStats {
 
 export type GetJsonResult<T> =
   | { ok: true; data: T; status: number }
+  | { ok: false; status: number | null; body: unknown; error?: string };
+
+type RequestResult =
+  | { ok: true; status: number; body: unknown }
   | { ok: false; status: number | null; body: unknown; error?: string };
 
 interface HostState {
@@ -100,6 +113,7 @@ export class HttpClient {
   constructor(deps: HttpClientDeps) {
     this.deps = {
       minIntervalMs: 250,
+      hostMinIntervalMs: {},
       maxConcurrencyPerHost: 2,
       maxRetries: 5,
       baseDelayMs: 1000,
@@ -117,6 +131,10 @@ export class HttpClient {
     return s;
   }
 
+  private minIntervalFor(host: string): number {
+    return this.deps.hostMinIntervalMs[host] ?? this.deps.minIntervalMs;
+  }
+
   // Serializes start-times per host; resolves when this request may start.
   private async acquireStartSlot(host: string): Promise<() => void> {
     const s = this.hostState(host);
@@ -125,7 +143,7 @@ export class HttpClient {
       while (s.inFlight >= d.maxConcurrencyPerHost) {
         await new Promise((r) => setTimeout(r, 10));
       }
-      const wait = d.minIntervalMs - (d.now() - s.lastStart);
+      const wait = this.minIntervalFor(host) - (d.now() - s.lastStart);
       if (wait > 0) await d.sleep(wait);
       s.inFlight++;
       s.lastStart = d.now();
@@ -141,11 +159,18 @@ export class HttpClient {
     return slot;
   }
 
-  async getJson<T>(
+  // One retry loop shared by GET/POST and json/text bodies. Never logs
+  // query strings, request headers, or request bodies — host + path only.
+  private async request(
     url: string,
-    guard: (v: unknown) => v is T,
+    init: {
+      method: "GET" | "POST";
+      headers?: Record<string, string>;
+      body?: string;
+    },
+    parse: "json" | "text",
     opts: { batchSize?: number } = {},
-  ): Promise<GetJsonResult<T>> {
+  ): Promise<RequestResult> {
     const d = this.deps;
     const u = new URL(url);
     const host = u.host;
@@ -164,13 +189,15 @@ export class HttpClient {
       let error: string | undefined;
       try {
         const res = await d.fetch(url, {
-          headers: { "User-Agent": d.userAgent },
+          method: init.method,
+          headers: { "User-Agent": d.userAgent, ...init.headers },
+          body: init.body,
           signal: AbortSignal.timeout(d.timeoutMs),
         });
         status = res.status;
         lastStatus = status;
         try {
-          body = await res.json();
+          body = parse === "text" ? await res.text() : await res.json();
           lastBody = body;
         } catch {
           body = null;
@@ -187,17 +214,7 @@ export class HttpClient {
             duration_ms: durationMs,
             batch_size: opts.batchSize ?? null,
           });
-          if (guard(body)) {
-            return { ok: true, data: body, status };
-          }
-          d.logger.warn({
-            msg: "response failed validation",
-            host,
-            path,
-            status,
-          });
-          this.stats.errors++;
-          return { ok: false, status, body };
+          return { ok: true, status, body };
         }
         retryable = isRetryableStatus(status);
         retryAfterMs = parseRetryAfter(
@@ -257,5 +274,77 @@ export class HttpClient {
       error: lastError,
     });
     return { ok: false, status: lastStatus, body: lastBody, error: lastError };
+  }
+
+  async getJson<T>(
+    url: string,
+    guard: (v: unknown) => v is T,
+    opts: { batchSize?: number } = {},
+  ): Promise<GetJsonResult<T>> {
+    const res = await this.request(url, { method: "GET" }, "json", opts);
+    if (!res.ok) return res;
+    if (guard(res.body)) {
+      return { ok: true, data: res.body, status: res.status };
+    }
+    const u = new URL(url);
+    this.deps.logger.warn({
+      msg: "response failed validation",
+      host: u.host,
+      path: u.pathname,
+      status: res.status,
+    });
+    this.stats.errors++;
+    return { ok: false, status: res.status, body: res.body };
+  }
+
+  async getText(
+    url: string,
+    opts: { batchSize?: number } = {},
+  ): Promise<GetJsonResult<string>> {
+    const res = await this.request(url, { method: "GET" }, "text", opts);
+    if (!res.ok) return res;
+    if (typeof res.body !== "string") {
+      const u = new URL(url);
+      this.deps.logger.warn({
+        msg: "response failed validation",
+        host: u.host,
+        path: u.pathname,
+        status: res.status,
+      });
+      this.stats.errors++;
+      return { ok: false, status: res.status, body: res.body };
+    }
+    return { ok: true, data: res.body, status: res.status };
+  }
+
+  async postJson<T>(
+    url: string,
+    body: unknown,
+    guard: (v: unknown) => v is T,
+    opts: { headers?: Record<string, string>; batchSize?: number } = {},
+  ): Promise<GetJsonResult<T>> {
+    const res = await this.request(
+      url,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...opts.headers },
+        body: JSON.stringify(body),
+      },
+      "json",
+      { batchSize: opts.batchSize },
+    );
+    if (!res.ok) return res;
+    if (guard(res.body)) {
+      return { ok: true, data: res.body, status: res.status };
+    }
+    const u = new URL(url);
+    this.deps.logger.warn({
+      msg: "response failed validation",
+      host: u.host,
+      path: u.pathname,
+      status: res.status,
+    });
+    this.stats.errors++;
+    return { ok: false, status: res.status, body: res.body };
   }
 }

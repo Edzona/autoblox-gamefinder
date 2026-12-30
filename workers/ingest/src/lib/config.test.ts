@@ -32,6 +32,52 @@ describe("loadConfig", () => {
     expect(c.discoverKeywords).toEqual(["a", "b"]);
   });
 
+  it("wave-2 defaults", () => {
+    const c = loadConfig({});
+    expect(c.serpapiKey).toBeUndefined();
+    expect(c.geminiApiKey).toBeUndefined();
+    expect(c.geminiModel).toBe("gemini-2.5-flash");
+    expect(c.trendsRegions).toEqual(["US", "ID", "BR", "JP"]);
+    expect(c.trendsSeedQueries).toEqual(["meme"]);
+    expect(c.trendMatchMinSimilarity).toBe(0.3);
+  });
+
+  it("parses wave-2 envs", () => {
+    const c = loadConfig({
+      SERPAPI_KEY: "sk",
+      GEMINI_API_KEY: "gk",
+      GEMINI_MODEL: "gemini-pro",
+      TRENDS_REGIONS: "us, de",
+      TRENDS_SEED_QUERIES: "meme,brainrot",
+      TREND_MATCH_MIN_SIMILARITY: "0.45",
+    });
+    expect(c.serpapiKey).toBe("sk");
+    expect(c.geminiApiKey).toBe("gk");
+    expect(c.geminiModel).toBe("gemini-pro");
+    expect(c.trendsRegions).toEqual(["us", "de"]);
+    expect(c.trendsSeedQueries).toEqual(["meme", "brainrot"]);
+    expect(c.trendMatchMinSimilarity).toBe(0.45);
+  });
+
+  it("empty keys stay undefined; similarity clamps to [0,1]", () => {
+    const c = loadConfig({
+      SERPAPI_KEY: "",
+      GEMINI_API_KEY: "",
+      TREND_MATCH_MIN_SIMILARITY: "1.7",
+    });
+    expect(c.serpapiKey).toBeUndefined();
+    expect(c.geminiApiKey).toBeUndefined();
+    expect(c.trendMatchMinSimilarity).toBe(1);
+    expect(
+      loadConfig({ TREND_MATCH_MIN_SIMILARITY: "-0.2" })
+        .trendMatchMinSimilarity,
+    ).toBe(0);
+    expect(
+      loadConfig({ TREND_MATCH_MIN_SIMILARITY: "bogus" })
+        .trendMatchMinSimilarity,
+    ).toBe(0.3);
+  });
+
   it("reads supabase env only when present", () => {
     const c = loadConfig({
       SUPABASE_URL: "https://x.supabase.co",

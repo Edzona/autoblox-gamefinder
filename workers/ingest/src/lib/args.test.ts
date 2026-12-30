@@ -25,6 +25,12 @@ describe("parseCliArgs", () => {
     expect(parseCliArgs(["--job", "poll"]).job).toBe("poll");
   });
 
+  it("accepts wave-2 jobs", () => {
+    expect(parseCliArgs(["--job=trends"]).job).toBe("trends");
+    expect(parseCliArgs(["--job=match"]).job).toBe("match");
+    expect(parseCliArgs(["--job=ip-risk"]).job).toBe("ip-risk");
+  });
+
   it("rejects an invalid job", () => {
     expect(() => parseCliArgs(["--job", "bogus"])).toThrow(/invalid --job/);
     expect(() => parseCliArgs(["--job=bogus"])).toThrow(/invalid --job/);

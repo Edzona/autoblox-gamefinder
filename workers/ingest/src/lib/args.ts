@@ -1,6 +1,14 @@
 import { parseArgs } from "node:util";
 
-export const JOBS = ["discover", "poll", "passes", "score"] as const;
+export const JOBS = [
+  "discover",
+  "poll",
+  "passes",
+  "score",
+  "trends",
+  "match",
+  "ip-risk",
+] as const;
 export type JobName = (typeof JOBS)[number];
 
 export interface CliArgs {

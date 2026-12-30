@@ -4,13 +4,17 @@
 #   - poll:    every 2 hours (0 */2 * * *), followed by a score refresh in the same run
 #   - discover: daily 03:15 UTC
 #   - passes:  daily 03:45 UTC (after discover), followed by a score refresh
+#   - trends:  daily 04:30 UTC, followed by ip-risk and match in the same run
 #
 # Required GitHub secrets (never echoed):
 #   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+# Optional GitHub secrets (paid calls; trends and ip-risk steps only):
+#   SERPAPI_KEY, GEMINI_API_KEY
 # Optional non-secret tunables via repository variables (vars.*):
 #   INGEST_BATCH_SIZE, INGEST_TIMEOUT_MS, DISCOVER_KEYWORDS,
 #   DISCOVER_SEED_PLACE_IDS, DISCOVER_MAX_PAGES, SNAPSHOT_BUCKET_MINUTES,
-#   RISING_MIN_CCU, RISING_MIN_MBV, RISING_MIN_CCU_GROWTH
+#   RISING_MIN_CCU, RISING_MIN_MBV, RISING_MIN_CCU_GROWTH,
+#   TRENDS_REGIONS, TRENDS_SEED_QUERIES, GEMINI_MODEL, TREND_MATCH_MIN_SIMILARITY
 name: ingest
 
 on:
@@ -18,13 +22,14 @@ on:
     - cron: "0 */2 * * *"   # poll + score
     - cron: "15 3 * * *"    # discover
     - cron: "45 3 * * *"    # passes + score
+    - cron: "30 4 * * *"    # trends + ip-risk + match
   workflow_dispatch:
     inputs:
       job:
         description: "Job to run"
         required: true
         type: choice
-        options: [discover, poll, passes, score]
+        options: [discover, poll, passes, score, trends, match, ip-risk]
       dry_run:
         description: "Dry run (no writes)"
         required: false
@@ -67,6 +72,8 @@ jobs:
             echo "name=discover" >> "$GITHUB_OUTPUT"
           elif [ "$SCHEDULE" = "45 3 * * *" ]; then
             echo "name=passes" >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = "30 4 * * *" ]; then
+            echo "name=trends" >> "$GITHUB_OUTPUT"
           else
             echo "unexpected trigger" >&2; exit 1
           fi
@@ -84,6 +91,12 @@ jobs:
           RISING_MIN_CCU: ${{ vars.RISING_MIN_CCU || '50' }}
           RISING_MIN_MBV: ${{ vars.RISING_MIN_MBV || '0.05' }}
           RISING_MIN_CCU_GROWTH: ${{ vars.RISING_MIN_CCU_GROWTH || '0.5' }}
+          TRENDS_REGIONS: ${{ vars.TRENDS_REGIONS }}
+          TRENDS_SEED_QUERIES: ${{ vars.TRENDS_SEED_QUERIES }}
+          # paid-call secrets only reach the step when the resolved job needs them
+          SERPAPI_KEY: ${{ steps.job.outputs.name == 'trends' && secrets.SERPAPI_KEY || '' }}
+          GEMINI_API_KEY: ${{ steps.job.outputs.name == 'trends' && secrets.GEMINI_API_KEY || '' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
         run: |
           npm run ingest -w workers/ingest -- --job=${{ steps.job.outputs.name }} $DRY_RUN_FLAG
@@ -96,3 +109,24 @@ jobs:
           DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
         run: |
           npm run ingest -w workers/ingest -- --job=score $DRY_RUN_FLAG
+
+      - name: classify ip risk (after trends)
+        if: steps.job.outputs.name == 'trends'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
+        run: |
+          npm run ingest -w workers/ingest -- --job=ip-risk $DRY_RUN_FLAG
+
+      - name: match trends to games (after trends)
+        if: steps.job.outputs.name == 'trends'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TREND_MATCH_MIN_SIMILARITY: ${{ vars.TREND_MATCH_MIN_SIMILARITY }}
+          DRY_RUN_FLAG: ${{ github.event.inputs.dry_run == true && '--dry-run' || '' }}
+        run: |
+          npm run ingest -w workers/ingest -- --job=match $DRY_RUN_FLAG

@@ -1,3 +1,5 @@
+import { SCORING } from "../scoring/constants.js";
+
 export interface Config {
   ingestBatchSize: number;
   ingestTimeoutMs: number;
@@ -9,6 +11,12 @@ export interface Config {
   risingMinMbv: number;
   risingMinCcuGrowth: number;
   snapshotBucketMinutes: number;
+  serpapiKey?: string;
+  geminiApiKey?: string;
+  geminiModel: string;
+  trendsRegions: string[];
+  trendsSeedQueries: string[];
+  trendMatchMinSimilarity: number;
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
 }
@@ -75,7 +83,35 @@ export function loadConfig(env: Env = process.env): Config {
       1,
       parseIntEnv(env.SNAPSHOT_BUCKET_MINUTES, 60),
     ),
+    geminiModel:
+      env.GEMINI_MODEL !== undefined && env.GEMINI_MODEL !== ""
+        ? env.GEMINI_MODEL
+        : "gemini-2.5-flash",
+    trendsRegions:
+      env.TRENDS_REGIONS !== undefined
+        ? parseCsv(env.TRENDS_REGIONS)
+        : [...SCORING.TREND_REGIONS],
+    trendsSeedQueries:
+      env.TRENDS_SEED_QUERIES !== undefined
+        ? parseCsv(env.TRENDS_SEED_QUERIES)
+        : ["meme"],
+    trendMatchMinSimilarity: Math.min(
+      1,
+      Math.max(
+        0,
+        parseFloatEnv(
+          env.TREND_MATCH_MIN_SIMILARITY,
+          SCORING.TREND_MATCH_SIM_THRESHOLD,
+        ),
+      ),
+    ),
   };
+  if (env.SERPAPI_KEY !== undefined && env.SERPAPI_KEY !== "") {
+    cfg.serpapiKey = env.SERPAPI_KEY;
+  }
+  if (env.GEMINI_API_KEY !== undefined && env.GEMINI_API_KEY !== "") {
+    cfg.geminiApiKey = env.GEMINI_API_KEY;
+  }
   if (env.SUPABASE_URL !== undefined && env.SUPABASE_URL !== "") {
     cfg.supabaseUrl = env.SUPABASE_URL;
   }

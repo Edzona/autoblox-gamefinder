@@ -57,7 +57,16 @@ Use this skill whenever you write or change code in `workers/ingest/` that perfo
 - Every request has a timeout: `AbortSignal.timeout(10_000)` (configurable via `INGEST_TIMEOUT_MS`).
 - Send a descriptive `User-Agent`: `BloxRadar-Ingest/<version> (+<repo or contact URL>)`.
 - Know Your Meme: check and honor `robots.txt` before fetching, cache pages per run, never crawl beyond the specific pages the job needs.
-- Google Trends: use SerpAPI (`engine=google_trends`) only when `SERPAPI_KEY` is set; otherwise skip the source with an `info` log — never scrape Google directly.
+- Google Trends: use SerpAPI (`engine=google_trends`) only when `SERPAPI_KEY` is set; otherwise skip the source with a `warn` log — never scrape Google directly.
+
+### Approved non-Roblox endpoints (approved by user 2026-12-30)
+
+| Purpose | Endpoint | Rules |
+|---|---|---|
+| KYM robots policy | `https://knowyourmeme.com/robots.txt` | fetch + honor before any KYM page |
+| KYM confirmed-meme feed | `https://knowyourmeme.com/memes.rss` | ≥ 2000 ms between requests to the host; robots.txt honored; no trending feed exists |
+| Google Trends rising queries | `https://serpapi.com/search.json?engine=google_trends&data_type=RELATED_QUERIES` | `api_key` stays in the query string but is never logged (log the path only / redact `api_key`) |
+| Gemini IP-risk classification | `https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` | key in `x-goog-api-key` header, never in the URL or logs |
 
 ### Retry & backoff
 

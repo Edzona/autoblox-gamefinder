@@ -97,6 +97,10 @@ Gap = V_ext * (1 / (1 + log10(1 + S_rbx)))
 ```
 
 - `V_ext` null or `S_rbx` null → `null`. `S_rbx < 0`, `NaN`, non-finite → `null`.
+- In the gap radar (§10): `V_ext = velocity_score` (score version `tv1`) and
+  `S_rbx = matched_game_count` — the count of DISTINCT matched games
+  (`trend_roblox_matches`) whose `roblox_created_at` is within the last
+  `GAP_MATCH_WINDOW_DAYS = 14` days, as computed by `v_untapped_meme_gaps`.
 - `S_rbx = 0` → `Gap = V_ext` (fully untapped). The log term is always ≥ 0, so no divide-by-zero is possible for valid input.
 
 Reference values (tests must assert within `1e-9`):
@@ -175,6 +179,39 @@ opp = 100 * ( 0.4 * min(max(ccu_growth_48h, 0), 3) / 3
 - `opportunityScore`: null propagation per input, cap saturation (=100 at all-caps, 0 clones), saturation penalty, one hand-computed value.
 - `extractBigrams`: empty, single token, dedupe. `trigramSimilarity`: identical → 1, disjoint → 0, `similarity('word','two words') = 0.36363637` (pg_trgm reference value).
 - `countKeywordClones`: keyword `"+1"` → tokens `[]` → `null`.
+
+### 10. Trend `velocity_score` (tv1, rising-query form) — approved 2026-12-30
+
+`TREND_SCORE_VERSION = "tv1"`. Constants: `KYM_DECAY_DAYS = 7`,
+`RISE_PCT_CAP = 5000`, `TREND_REGIONS = ["US","ID","BR","JP"]`,
+`REGION_BREADTH_BASE = 0.75`, `REGION_BREADTH_WEIGHT = 0.25`,
+`GAP_MATCH_WINDOW_DAYS = 14`.
+
+```
+K = 100 * exp(-max(0, age_days) / KYM_DECAY_DAYS)          // kymScore = recency decay
+    age_days = (now − kym_pubDate) / 86400000; invalid date → null
+
+per rising query q:  breakout ("Breakout" value) → 100
+                     risePct null / < 0 → null
+                     else min(100, 100 * log10(1 + risePct) / log10(1 + RISE_PCT_CAP))
+                     // risePct in percent units (1250 = "+1,250%")
+
+T = maxRegionScore * (REGION_BREADTH_BASE + REGION_BREADTH_WEIGHT * regions_rising / 4)
+    // maxRegionScore = max over regions of the best non-null query score;
+    // regions_rising = distinct regions with a score, clamped to ≤ 4;
+    // no region with a score → null
+
+velocity_score = both null → null
+                 only one present → that value
+                 else clamp(W_TRENDS * T + W_KYM * K, 0, 100)
+```
+
+- `TREND_MATCH_SIM_THRESHOLD = 0.30` — trigram threshold for trend↔game
+  matching in `public.match_trends_to_roblox()` (distinct from the 0.40
+  `CLONE_SIM_THRESHOLD` used for clone saturation).
+- `TREND_NOISE_TOKENS = ["meme","memes","trend","trending","tiktok","explained","meaning","roblox"]`
+  — stripped from the leading/trailing edges of `canonicalTerm(raw)`
+  (never to empty; see `workers/ingest/src/trends/normalize.ts`).
 
 ## Advice
 
